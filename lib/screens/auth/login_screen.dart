@@ -118,15 +118,20 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     double screenWidth = MediaQuery.of(context).size.width;
 
+    final Color azulMuestraInicio = const Color(0xFF1A237E); // Azul Marino Profundo
+    final Color azulMuestraFin = const Color(0xFF0D47A1);
+
     return Scaffold(
-      backgroundColor: Colors.black,
+      //backgroundColor: Colors.black,
+      backgroundColor: azulMuestraInicio,
       body: Container(
         width: double.infinity,
         height: double.infinity,
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
-            colors: [Colors.black, Colors.grey.shade900, Colors.black],
+            //colors: [Colors.black, Colors.grey.shade900, Colors.black],
+            colors: [azulMuestraInicio, azulMuestraFin, azulMuestraInicio],
           ),
         ),
         child: SingleChildScrollView(
@@ -146,7 +151,8 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 20),
               const Text(
-                "Bienvenido",
+                "Bienvenido\nGestión de Obras",
+                textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w300),
               ),
               const SizedBox(height: 50),

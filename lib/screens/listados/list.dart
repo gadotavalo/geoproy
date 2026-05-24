@@ -5,6 +5,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../data/database_helper.dart';
 import '../../data/excel_service.dart';
 import '../../data/excel_export_service.dart';
+import 'widgets/widget_obra_card.dart'; // Ficha modular recursiva con niveles 2, 3 y 4
 
 class ProjectListScreen extends StatefulWidget {
   const ProjectListScreen({super.key});
@@ -17,32 +18,303 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   List<Map<String, dynamic>> _proyectos = [];
   bool _isExporting = false;
 
+  final _searchCtrl = TextEditingController();
+  String _filtroBusqueda = "";
+
+  int _paginaActual = 0;
+  final int _limitePorPagina = 10;
+  bool _tieneMasDatos = true;
+  bool _isLoadingPages = false;
+
   @override
   void initState() {
     super.initState();
-    _cargarPortafolio();
+    _cargarPortafolio(reset: true);
   }
 
-  void _cargarPortafolio() async {
-    final res = await DatabaseHelper.instance.obtenerProyectos();
-    setState(() => _proyectos = res);
+  /// Carga progresiva del inventario de obras aplicando consolidación financiera de subobras en caliente
+
+  /// Carga progresiva del portafolio aplicando consolidación financiera de subobras e inclusión de hijos en la búsqueda
+  Future<void> _cargarPortafolio({bool reset = false}) async {
+    if (_isLoadingPages) return;
+    if (reset) {
+      setState(() {
+        _paginaActual = 0;
+        _proyectos = [];
+        _tieneMasDatos = true;
+      });
+    }
+
+    setState(() => _isLoadingPages = true);
+    final dbHelper = DatabaseHelper.instance;
+    final db = await dbHelper.database;
+
+    // =========================================================================
+    // MODIFICACIÓN DE BÚSQUEDA INTELIGENTE EN CALIENTE (PADRES E HIJOS)
+    // =========================================================================
+    // Si la barra está vacía, la raíz solo muestra proyectos principales (Matrices).
+    // Si el usuario escribe, eliminamos la restricción jerárquica para buscar en todo el universo local.
+    String whereClause = _filtroBusqueda.isEmpty ? "proyecto_padre_id IS NULL" : "nombre LIKE ?";
+    List<dynamic> whereArgs = _filtroBusqueda.isEmpty ? [] : ['%$_filtroBusqueda%'];
+
+    int offset = _paginaActual * _limitePorPagina;
+
+    final List<Map<String, dynamic>> resRaw = await db.query(
+      'proyectos',
+      where: whereClause,
+      whereArgs: whereArgs,
+      orderBy: 'alerta_atraso DESC, id DESC',
+      limit: _limitePorPagina,
+      offset: offset,
+    );
+
+    List<Map<String, dynamic>> proyectosConTotales = [];
+
+    // Algoritmo de consolidación financiera de subobras en tiempo real
+    for (var proy in resRaw) {
+      int padreId = proy['id'] as int;
+
+      // Consultamos si este proyecto tiene subproyectos (hijos) en el disco
+      final List<Map<String, dynamic>> subproyectos = await db.query(
+        'proyectos',
+        where: 'proyecto_padre_id = ?',
+        whereArgs: [padreId],
+      );
+
+      if (subproyectos.isEmpty) {
+        // CASO A: Es una obra normal sin hijos (o un subproyecto suelto hallado por el buscador)
+        proyectosConTotales.add({
+          ...proy,
+          'tiene_hijos': false,
+        });
+      } else {
+        // CASO B: Es un Proyecto Padre. Sumamos algebraicamente los presupuestos de sus subobras.
+        double sumaMontoTotal = (proy['monto_total'] ?? 0).toDouble();
+        double sumaDevengado = (proy['presupuesto_devengado'] ?? 0).toDouble();
+        double sumaSaldo = (proy['saldo'] ?? 0).toDouble();
+        //int maxPlazoDinamico = proy['plazo_dinamico'] ?? proy['plazo'] ?? 0;
+        int acumuladorPlazoTotal = proy['plazo_dinamico'] ?? proy['plazo'] ?? 0;
+        int maxAlertaAtraso = proy['alerta_atraso'] ?? 0;
+
+        for (var sub in subproyectos) {
+          sumaMontoTotal += (sub['monto_total'] ?? 0).toDouble();
+          sumaDevengado += (sub['presupuesto_devengado'] ?? 0).toDouble();
+          sumaSaldo += (sub['saldo'] ?? 0).toDouble();
+
+          // La duración del padre adopta el plazo dinámico de la ruta crítica (la subobra más larga)
+          acumuladorPlazoTotal += (sub['plazo_dinamico'] ?? sub['plazo'] ?? 0) as int;
+          /*
+          int plazoSub = sub['plazo_dinamico'] ?? sub['plazo'] ?? 0;
+          if (plazoSub > maxPlazoDinamico) {
+            maxPlazoDinamico = plazoSub;
+          }
+          */
+
+          if (sub['alerta_atraso'] == 1) {
+            maxAlertaAtraso = 1;
+          }
+        }
+
+        double nuevoAvanceCalculado = sumaMontoTotal > 0 ? (sumaDevengado / sumaMontoTotal * 100) : 0.0;
+
+        proyectosConTotales.add({
+          ...proy,
+          'monto_total': sumaMontoTotal,
+          'presupuesto_devengado': sumaDevengado,
+          'saldo': sumaSaldo,
+          //'plazo_dinamico': maxPlazoDinamico,
+          'plazo_dinamico': acumuladorPlazoTotal,
+          'porcentaje_avance': nuevoAvanceCalculado,
+          'alerta_atraso': maxAlertaAtraso,
+          'tiene_hijos': true,
+        });
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        if (resRaw.length < _limitePorPagina) {
+          _tieneMasDatos = false;
+        }
+        _proyectos.addAll(proyectosConTotales);
+        _paginaActual++;
+        _isLoadingPages = false;
+      });
+    }
   }
 
-  // --- LÓGICA DE EXPORTACIÓN (CORREGIDA PARA ERROR NULL) ---
+  /*
+  Future<void> _cargarPortafolio({bool reset = false}) async {
+    if (_isLoadingPages) return;
+    if (reset) {
+      setState(() {
+        _paginaActual = 0;
+        _proyectos = [];
+        _tieneMasDatos = true;
+      });
+    }
+
+    setState(() => _isLoadingPages = true);
+    final dbHelper = DatabaseHelper.instance;
+    final db = await dbHelper.database;
+
+    // Filtramos para que el listado raíz muestre únicamente proyectos base (Matrices / Padres)
+    String whereClause = "proyecto_padre_id IS NULL";
+    List<dynamic> whereArgs = [];
+
+    if (_filtroBusqueda.isNotEmpty) {
+      whereClause += " AND nombre LIKE ?";
+      whereArgs.add('%$_filtroBusqueda%');
+    }
+
+    int offset = _paginaActual * _limitePorPagina;
+
+    final List<Map<String, dynamic>> resRaw = await db.query(
+      'proyectos',
+      where: whereClause,
+      whereArgs: whereArgs,
+      orderBy: 'alerta_atraso DESC, id DESC',
+      limit: _limitePorPagina,
+      offset: offset,
+    );
+
+    List<Map<String, dynamic>> proyectosConTotales = [];
+
+    // Algoritmo de consolidación financiera bidireccional
+    for (var proy in resRaw) {
+      int padreId = proy['id'] as int;
+
+      final List<Map<String, dynamic>> subproyectos = await db.query(
+        'proyectos',
+        where: 'proyecto_padre_id = ?',
+        whereArgs: [padreId],
+      );
+
+      if (subproyectos.isEmpty) {
+        // Obra independiente sin hijos asociados
+        proyectosConTotales.add({
+          ...proy,
+          'tiene_hijos': false,
+        });
+      } else {
+        // Proyecto Padre: Sumamos dinámicamente los presupuestos de sus subobras
+        double sumaMontoTotal = (proy['monto_total'] ?? 0).toDouble();
+        double sumaDevengado = (proy['presupuesto_devengado'] ?? 0).toDouble();
+        double sumaSaldo = (proy['saldo'] ?? 0).toDouble();
+        int maxPlazoDinamico = proy['plazo_dinamico'] ?? proy['plazo'] ?? 0;
+        int maxAlertaAtraso = proy['alerta_atraso'] ?? 0;
+
+        for (var sub in subproyectos) {
+          sumaMontoTotal += (sub['monto_total'] ?? 0).toDouble();
+          sumaDevengado += (sub['presupuesto_devengado'] ?? 0).toDouble();
+          sumaSaldo += (sub['saldo'] ?? 0).toDouble();
+
+          int plazoSub = sub['plazo_dinamico'] ?? sub['plazo'] ?? 0;
+          if (plazoSub > maxPlazoDinamico) {
+            maxPlazoDinamico = plazoSub;
+          }
+
+          if (sub['alerta_atraso'] == 1) {
+            maxAlertaAtraso = 1;
+          }
+        }
+
+        proyectosConTotales.add({
+          ...proy,
+          'monto_total': sumaMontoTotal,
+          'presupuesto_devengado': sumaDevengado,
+          'saldo': sumaSaldo,
+          'plazo_dinamico': maxPlazoDinamico,
+          'porcentaje_avance': sumaMontoTotal > 0 ? (sumaDevengado / sumaMontoTotal * 100) : 0.0,
+          'alerta_atraso': maxAlertaAtraso,
+          'tiene_hijos': true,
+        });
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        if (resRaw.length < _limitePorPagina) {
+          _tieneMasDatos = false;
+        }
+        _proyectos.addAll(proyectosConTotales);
+        _paginaActual++;
+        _isLoadingPages = false;
+      });
+    }
+  }
+  */
+
   Future<void> _ejecutarExportacion() async {
-    if (_proyectos.isEmpty) {
-      _msg("⚠️ No hay datos para exportar.");
+    final db = await DatabaseHelper.instance.database;
+    final List<Map<String, dynamic>> todosLosProyectos = await db.query('proyectos', orderBy: 'nombre ASC');
+
+    if (todosLosProyectos.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("⚠️ No existen proyectos en el sistema para exportar."), behavior: SnackBarBehavior.floating)
+        );
+      }
       return;
     }
+
+    int? proyectoSeleccionadoId;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text("Exportar Reporte Fiscal:", style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 300,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: todosLosProyectos.length,
+            itemBuilder: (c, i) => ListTile(
+              leading: const Icon(Icons.analytics_rounded, color: Color(0xFF1E293B)),
+              title: Text(todosLosProyectos[i]['nombre'].toString().toUpperCase(), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              subtitle: Text("Código Contractual: ${todosLosProyectos[i]['codigo_contrato'] ?? 'S/N'}", style: const TextStyle(fontSize: 10)),
+              onTap: () {
+                proyectoSeleccionadoId = todosLosProyectos[i]['id'];
+                Navigator.pop(ctx);
+              },
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("CANCELAR")),
+        ],
+      ),
+    );
+
+    if (proyectoSeleccionadoId == null) return;
+    final int idSeleccionado = proyectoSeleccionadoId!;
+
     setState(() => _isExporting = true);
-    _msg("🚀 Generando reporte fiscal consolidado...");
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("🚀 Generando reporte fiscal consolidado en Excel..."), behavior: SnackBarBehavior.floating)
+      );
+    }
+
     try {
-      // Se utiliza await para evitar que el proceso se pierda y cause Null errores
-      await ExcelExportService.exportarTodoElPortafolio();
+      await ExcelExportService.exportarTodoElPortafolio(idSeleccionado);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("✅ Archivo guardado con éxito y compartido"), behavior: SnackBarBehavior.floating)
+        );
+      }
     } catch (e) {
-      _msg("❌ Error al exportar: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("❌ Error al exportar: $e"), behavior: SnackBarBehavior.floating)
+        );
+      }
     } finally {
-      setState(() => _isExporting = false);
+      if (mounted) {
+        setState(() => _isExporting = false);
+      }
     }
   }
 
@@ -55,167 +327,68 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         title: Text("Portafolio de Obras",
             style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 1.1)),
         automaticallyImplyLeading: false,
-        actions: [IconButton(onPressed: _cargarPortafolio, icon: const Icon(Icons.sync))],
+        actions: [IconButton(onPressed: () => _cargarPortafolio(reset: true), icon: const Icon(Icons.sync))],
       ),
-      body: _proyectos.isEmpty
-          ? const Center(child: Text("Sin registros en el sistema"))
-          : ListView.builder(
-        padding: const EdgeInsets.only(top: 10, bottom: 100),
-        itemCount: _proyectos.length,
-        itemBuilder: (context, index) => _buildProyectoCard(_proyectos[index]),
+      body: Column(
+        children: [
+          // Barra superior de filtro predictivo en la RAM
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            color: Colors.white,
+            child: TextField(
+              controller: _searchCtrl,
+              decoration: InputDecoration(
+                hintText: "Buscar obra por nombre institucional...",
+                hintStyle: const TextStyle(fontSize: 12),
+                prefixIcon: const Icon(Icons.search, size: 20, color: Color(0xFF64748B)),
+                suffixIcon: _filtroBusqueda.isNotEmpty
+                    ? IconButton(icon: const Icon(Icons.clear, size: 18), onPressed: () { _searchCtrl.clear(); setState(() { _filtroBusqueda = ""; }); _cargarPortafolio(reset: true); })
+                    : null,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: BorderSide(color: Colors.grey.shade200)),
+                contentPadding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              onChanged: (val) {
+                setState(() { _filtroBusqueda = val.trim(); });
+                _cargarPortafolio(reset: true);
+              },
+            ),
+          ),
+
+          Expanded(
+            child: _proyectos.isEmpty && !_isLoadingPages
+                ? const Center(child: Text("Sin registros en el sistema"))
+                : NotificationListener<ScrollNotification>(
+              onNotification: (ScrollNotification scrollInfo) {
+                if (!_isLoadingPages && _tieneMasDatos && scrollInfo.metrics.pixels >= scrollInfo.metrics.maxScrollExtent - 200) {
+                  _cargarPortafolio();
+                }
+                return true;
+              },
+              child: ListView.builder(
+                padding: const EdgeInsets.only(top: 10, bottom: 100),
+                itemCount: _proyectos.length + (_tieneMasDatos ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (index == _proyectos.length) {
+                    return const Padding(
+                      padding: EdgeInsets.all(16.0),
+                      child: Center(child: CircularProgressIndicator(color: Color(0xFF1E293B))),
+                    );
+                  }
+                  // INYECCIÓN PREMIUM DE LA FICHA MODULAR RECURSIVA TOTALIZADA
+                  return WidgetObraCard(
+                    proyecto: _proyectos[index],
+                    onRefreshRequired: () => _cargarPortafolio(reset: true),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: _buildBottomMasterMenu(),
     );
   }
 
-  // --- 1. FICHA DEL PROYECTO (Con Indicadores Financieros) ---
-  Widget _buildProyectoCard(Map<String, dynamic> p) {
-    bool enPeligro = p['alerta_atraso'] == 1;
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white, borderRadius: BorderRadius.circular(25),
-        border: enPeligro ? Border.all(color: Colors.red.shade400, width: 2) : null,
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10)],
-      ),
-      child: ExpansionTile(
-        title: Text(p['nombre'].toString().toUpperCase(), style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13)),
-        subtitle: _buildStatusHeader(p),
-        children: [
-          _buildFinancialAuditPanel(p), // INDICADORES: POA, DEVENGADO, SALDO
-          _buildProjectActions(p),       // BOTONES: EDITAR FICHA, NUEVO GRUPO
-          _buildGruposSection(p['id']),  // NIVEL 2: GRUPOS
-          const SizedBox(height: 15),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatusHeader(Map<String, dynamic> p) {
-    bool danger = p['alerta_atraso'] == 1;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 5),
-        Row(children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(color: danger ? Colors.red : Colors.teal, borderRadius: BorderRadius.circular(8)),
-            child: Text(danger ? "⚠️ EN PELIGRO" : "✅ A TIEMPO", style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
-          ),
-          const SizedBox(width: 8),
-          Text("Avance: ${p['porcentaje_avance'].toInt()}%", style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-        ]),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: (p['porcentaje_avance'] as double) / 100,
-          minHeight: 5, color: danger ? Colors.red : Colors.teal,
-          backgroundColor: Colors.grey.shade200,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFinancialAuditPanel(Map<String, dynamic> p) {
-    return Container(
-      padding: const EdgeInsets.all(15), color: const Color(0xFFF1F5F9),
-      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        _metric("MONTO", "\$${p['monto_total'].toStringAsFixed(0)}"),
-        _metric("DEVENGADO", "\$${p['presupuesto_devengado'].toStringAsFixed(0)}"),
-        _metric("SALDO", "\$${p['saldo'].toStringAsFixed(0)}"),
-        _metric("AVANCE", "${p['porcentaje_avance'].toInt()}%"),
-      ]),
-    );
-  }
-
-  Widget _metric(String l, String v) => Column(children: [
-    Text(l, style: const TextStyle(fontSize: 8, color: Colors.blueGrey, fontWeight: FontWeight.bold)),
-    Text(v, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: Color(0xFF1E293B)))
-  ]);
-
-  // --- BOTONES DE EDICIÓN Y CREACIÓN DE PROYECTO ---
-  Widget _buildProjectActions(Map<String, dynamic> p) {
-    return Padding(
-      padding: const EdgeInsets.all(10),
-      child: Row(children: [
-        Expanded(
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E293B)),
-            onPressed: () => _dialogGrupo(p['id']),
-            icon: const Icon(Icons.add_box_outlined, color: Colors.white, size: 18),
-            label: const Text("AGREGAR CAPÍTULO", style: TextStyle(color: Colors.white, fontSize: 10)),
-          ),
-        ),
-        const SizedBox(width: 8),
-        IconButton.filledTonal(
-          onPressed: () => Navigator.pushNamed(context, '/form_proyecto', arguments: p).then((_) => _cargarPortafolio()),
-          icon: const Icon(Icons.edit_note_rounded, color: Color(0xFF1E293B)),
-        )
-      ]),
-    );
-  }
-
-  // --- 2. SECCIÓN DE GRUPOS (Edición y Creación de Hitos) ---
-  Widget _buildGruposSection(int proyectoId) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: DatabaseHelper.instance.obtenerGruposPorProyecto(proyectoId),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) return const SizedBox();
-        return Column(
-          children: snapshot.data!.map((g) => Column(children: [
-            Container(
-              width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              color: const Color(0xFFE2E8F0),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Expanded(child: Text(g['nombre'].toString().toUpperCase(),
-                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 10, color: Color(0xFF334155)))),
-                Row(mainAxisSize: MainAxisSize.min, children: [
-                  IconButton(icon: const Icon(Icons.edit, size: 16), onPressed: () => _dialogGrupo(proyectoId, existing: g)),
-                  IconButton(icon: const Icon(Icons.add_circle, size: 20, color: Color(0xFF1E293B)),
-                      onPressed: () => Navigator.pushNamed(context, '/form_hito',
-                          arguments: {'grupo_id': g['id'], 'proyecto_id': proyectoId}).then((_) => _cargarPortafolio())),
-                ]),
-              ]),
-            ),
-            _buildRubrosList(g['id'], proyectoId),
-          ])).toList(),
-        );
-      },
-    );
-  }
-
-  // --- 3. LISTA DE RUBROS (Edición de Rubros) ---
-  Widget _buildRubrosList(int grupoId, int proyectoId) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: DatabaseHelper.instance.obtenerHitosPorGrupo(grupoId),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) return const SizedBox();
-        return Column(
-          children: snapshot.data!.map((rubro) => ListTile(
-            dense: true,
-            leading: Checkbox(
-              value: rubro['cumplido'] == 1,
-              activeColor: Colors.teal,
-              onChanged: (val) async {
-                await DatabaseHelper.instance.marcarCumplimientoHito(rubro['id'], val! ? 1 : 0, proyectoId);
-                _cargarPortafolio();
-              },
-            ),
-            title: Text(rubro['descripcion'], style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-            subtitle: Text("Cant: ${rubro['cantidad']} ${rubro['unidad']} | \$${rubro['precio_unitario']}"),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(icon: const Icon(Icons.edit_square, size: 18, color: Colors.blueGrey),
-                  onPressed: () => Navigator.pushNamed(context, '/form_hito', arguments: {...rubro, 'proyecto_id': proyectoId}).then((_) => _cargarPortafolio())),
-              IconButton(icon: const Icon(Icons.map_rounded, color: Colors.teal, size: 22),
-                  onPressed: () => Navigator.pushNamed(context, '/mapa', arguments: rubro['id'])),
-            ]),
-          )).toList(),
-        );
-      },
-    );
-  }
-
-  // --- 4. PIE DE PÁGINA (Importar / Exportar / Inicio) ---
   Widget _buildBottomMasterMenu() {
     return BottomAppBar(
       color: const Color(0xFF1E293B),
@@ -236,76 +409,140 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     ]),
   );
 
-  // --- DIÁLOGOS Y UTILIDADES ---
-  void _dialogGrupo(int pId, {Map<String, dynamic>? existing}) {
-    final c = TextEditingController(text: existing != null ? existing['nombre'] : "");
-    showDialog(context: context, builder: (ctx) => AlertDialog(
-      title: Text(existing == null ? "Nuevo Capítulo" : "Editar Capítulo"),
-      content: TextField(controller: c, decoration: const InputDecoration(hintText: "Nombre")),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("CANCELAR")),
-        ElevatedButton(onPressed: () async {
-          final db = await DatabaseHelper.instance.database;
-          if (existing == null) await db.insert('hitos_grupos', {'proyecto_id': pId, 'nombre': c.text});
-          else await db.update('hitos_grupos', {'nombre': c.text}, where: 'id = ?', whereArgs: [existing['id']]);
-          Navigator.pop(ctx); _cargarPortafolio();
-        }, child: const Text("GUARDAR")),
-      ],
-    ));
-  }
 
-
-  // --- FUNCIÓN MAESTRA DE IMPORTACIÓN ---
+  // --- RECONSTRUCCIÓN COMPLETA DEL SELECTOR MASIVO DE IMPORTACIÓN ---
   Future<void> _importarRubros() async {
-    if (_proyectos.isEmpty) {
-      _msg("⚠️ Cree un proyecto antes de importar rubros");
-      return;
+    final db = await DatabaseHelper.instance.database;
+
+    final List<Map<String, dynamic>> todosLosProyectosSinc = await db.query(
+    'proyectos',
+    orderBy: 'nombre ASC'
+    );
+
+    if (todosLosProyectosSinc.isEmpty) {
+    if (mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(content: Text("⚠️ No existen obras en el sistema para importar rubros."), behavior: SnackBarBehavior.floating)
+    );
+    }
+    return;
     }
 
+    int? proyectoSeleccionado;
+
+    if (!mounted) return;
+
+    await showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+    title: const Text("Importar Presupuesto a:", style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+    content: SizedBox(
+    width: double.maxFinite,
+    height: 300,
+    child: ListView.builder(
+    shrinkWrap: true,
+    itemCount: todosLosProyectosSinc.length,
+    itemBuilder: (c, i) {
+    final proy = todosLosProyectosSinc[i];
+    final bool esSubobra = proy['proyecto_padre_id'] != null;
+
+    return ListTile(
+    dense: true,
+    leading: Icon(
+    esSubobra ? Icons.subdirectory_arrow_right_rounded : Icons.apartment,
+    color: esSubobra ? Colors.cyan : const Color(0xFF1E293B),
+    size: esSubobra ? 18 : 22,
+    ),
+    title: Text(
+    proy['nombre'].toString().toUpperCase(),
+    style: TextStyle(
+    fontSize: 11,
+    fontWeight: esSubobra ? FontWeight.normal : FontWeight.bold,
+    color: esSubobra ? Colors.black87 : const Color(0xFF1E293B)
+    )
+    ),
+    subtitle: Text(
+    esSubobra ? "↳ Subobra / Dependencia" : "Obra Principal Matriz",
+    style: const TextStyle(fontSize: 9, color: Colors.grey),
+    ),
+    onTap: () {
+    proyectoSeleccionado = proy['id'];
+    Navigator.pop(ctx);
+    }
+    );
+    }
+    ),
+    ),
+    actions: [
+    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("CANCELAR")),
+    ],
+    ),
+    );
+
+    if (proyectoSeleccionado == null) return;
+
+    var status = await Permission.manageExternalStorage.request();
+    if (!status.isGranted) status = await Permission.storage.request();
+
+    if (status.isGranted) {
+    _abrirExploradorDinamicamente('/storage/emulated/0', proyectoSeleccionado!);
+    } else {
+    if (mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(content: Text("❌ Permiso denegado. Active el acceso a archivos."), behavior: SnackBarBehavior.floating)
+    );
+    }
+    }
+  }
+
+  /*
+  Future<void> _importarRubros() async {
+    if (_proyectos.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("⚠️ Cree un proyecto antes de importar rubros desde Excel"), behavior: SnackBarBehavior.floating)
+        );
+      }
+      return;
+    }
     int? proyectoSeleccionado;
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
         title: const Text("Importar a Proyecto:", style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: _proyectos.length,
-            itemBuilder: (c, i) => ListTile(
-              leading: const Icon(Icons.apartment, color: Color(0xFF1E293B)),
-              title: Text(_proyectos[i]['nombre'], style: const TextStyle(fontSize: 12)),
-              onTap: () {
-                proyectoSeleccionado = _proyectos[i]['id'];
-                Navigator.pop(ctx);
-              },
-            ),
-          ),
-        ),
+        content: SizedBox(width: double.maxFinite, child: ListView.builder(shrinkWrap: true, itemCount: _proyectos.length, itemBuilder: (c, i) => ListTile(leading: const Icon(Icons.apartment, color: Color(0xFF1E293B)), title: Text(_proyectos[i]['nombre'], style: const TextStyle(fontSize: 12)), onTap: () { proyectoSeleccionado = _proyectos[i]['id']; Navigator.pop(ctx); }))),
       ),
     );
-
     if (proyectoSeleccionado == null) return;
 
-    // Gestión de Permisos Android 11-14
+    // Verificación defensiva de permisos de acceso a archivos en Android 13/14
     var status = await Permission.manageExternalStorage.request();
     if (!status.isGranted) status = await Permission.storage.request();
 
     if (status.isGranted) {
       _abrirExploradorDinamicamente('/storage/emulated/0', proyectoSeleccionado!);
     } else {
-      _msg("❌ Permiso denegado. Active el acceso a archivos en configuración.");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("❌ Permiso denegado. Active el acceso a archivos en los ajustes."), behavior: SnackBarBehavior.floating)
+        );
+      }
     }
   }
+  */
 
+  // RECONSTRUCCIÓN VERIFICADA: Navegador físico en carpetas para archivos de presupuesto .xlsx
   void _abrirExploradorDinamicamente(String path, int proyectoId) async {
     final directory = Directory(path);
     List<FileSystemEntity> entities = [];
     try {
       entities = directory.listSync();
     } catch (e) {
-      _msg("Acceso restringido a esta carpeta");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Acceso restringido a esta carpeta"), behavior: SnackBarBehavior.floating));
+      }
       return;
     }
 
@@ -313,9 +550,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       final name = f.path.split('/').last;
       if (name.startsWith('.')) return false;
       if (FileSystemEntity.isDirectorySync(f.path)) return true;
-      final String pLower = f.path.toLowerCase();
-      //return pLower.endsWith('.xlsx') || pLower.endsWith('.xls');
-      return pLower.endsWith('.xlsx');
+      return f.path.toLowerCase().endsWith('.xlsx');
     }).toList();
 
     filtered.sort((a, b) {
@@ -336,28 +571,20 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         builder: (_, scrollController) => Container(
           decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(30))),
           padding: const EdgeInsets.all(20),
-          child: Column(
-            children: [
-              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
-              const SizedBox(height: 15),
-              Text("Seleccionar Presupuesto", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16)),
-              Text(path.replaceFirst('/storage/emulated/0', 'Raíz'), style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
-              const Divider(),
-              if (path != '/storage/emulated/0')
-                ListTile(
-                  leading: const Icon(Icons.arrow_back_ios_new, size: 18),
-                  title: const Text("Regresar", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  onTap: () { Navigator.pop(ctx); _abrirExploradorDinamicamente(directory.parent.path, proyectoId); },
-                ),
-              Expanded(
-                child: ListView.builder(
-                  controller: scrollController,
-                  itemCount: filtered.length,
-                  itemBuilder: (c, i) {
-                    final item = filtered[i];
-                    bool isDir = FileSystemEntity.isDirectorySync(item.path);
-                    String name = item.path.split('/').last;
-                    return ListTile(
+          child: Column(children: [
+            Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey, borderRadius: BorderRadius.circular(10))),
+            const SizedBox(height: 15),
+            Text("Seleccionar Presupuesto Masivo", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 14)),
+            const Divider(),
+            if (path != '/storage/emulated/0') ListTile(leading: const Icon(Icons.arrow_back_ios_new, size: 18), title: const Text("Regresar"), onTap: () { Navigator.pop(ctx); _abrirExploradorDinamicamente(directory.parent.path, proyectoId); }),
+            Expanded(child: ListView.builder(
+                controller: scrollController,
+                itemCount: filtered.length,
+                itemBuilder: (c, i) {
+                  final item = filtered[i];
+                  bool isDir = FileSystemEntity.isDirectorySync(item.path);
+                  String name = item.path.split('/').last;
+                  return ListTile(
                       leading: Icon(isDir ? Icons.folder : Icons.table_chart, color: isDir ? Colors.amber : Colors.green),
                       title: Text(name, style: TextStyle(fontSize: 12, fontWeight: isDir ? FontWeight.bold : FontWeight.normal)),
                       onTap: () async {
@@ -366,24 +593,30 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                           _abrirExploradorDinamicamente(item.path, proyectoId);
                         } else {
                           Navigator.pop(ctx);
-                          _msg("⚙️ Procesando archivo...");
+                          if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("⚙️ Procesando celdas del presupuesto..."), behavior: SnackBarBehavior.floating)); }
+
+                          // Invocación síncrona del servicio importador de Excel con homologación SERCOP
                           bool ok = await ExcelImportService.importarPresupuesto(item.path, proyectoId);
-                          if (ok) { _cargarPortafolio(); _msg("✅ Importación Exitosa"); }
-                          else { _msg("❌ Error al procesar estructura de Excel"); }
+                          if (ok) {
+                            _cargarPortafolio(reset: true);
+                            if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("✅ Importación Exitosa"), behavior: SnackBarBehavior.floating)); }
+                          } else {
+                            if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("❌ Error en formato de Excel o unidades"), behavior: SnackBarBehavior.floating)); }
+                          }
                         }
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+                      }
+                  );
+                }
+            )),
+          ]),
         ),
       ),
     );
   }
 
-
-
-  void _msg(String t) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t), behavior: SnackBarBehavior.floating));
-}
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+} // <--- FIN DE LA CLASE STATE DEL PORTAFOLIO DE OBRAS

@@ -6,6 +6,8 @@ import '../data/database_helper.dart';
 import 'dart:io';
 import 'dart:async';
 import '../data/config_webservice.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -29,6 +31,13 @@ class _HomeScreenState extends State<HomeScreen> {
   final Color azulMuestraInicio = const Color(0xFF1A237E); // Azul Marino Profundo
   final Color azulMuestraFin = const Color(0xFF0D47A1);
 
+  // 1. Agrega estas dos nuevas variables arriba en tu clase State:
+  String _nombreUsuario = "Fiscalizador";
+  String _fotoBase64 = "";
+
+
+
+
   // FUNCIÓN PARA QUITAR CONTROLES (Barras de sistema)
   void _activarModoInmersivo() {
     SystemChrome.setEnabledSystemUIMode(
@@ -51,6 +60,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _cargarResumenEjecutivo() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? rawUserData = prefs.getString('userData');
+    if (rawUserData != null) {
+      var userMap = jsonDecode(rawUserData);
+      setState(() {
+        _nombreUsuario = (userMap['name'] ?? "Fiscalizador").toString();
+        _fotoBase64 = (userMap['f_ciuimag'] ?? "").toString(); // Captura el string de la foto
+      });
+    }
+
     try {
       final proyectos = await DatabaseHelper.instance.obtenerProyectos();
       double totalMonto = 0, totalDevengado = 0;
@@ -196,7 +215,21 @@ class _HomeScreenState extends State<HomeScreen> {
                   _buildWideActionCard("Mapeo de Proyectos", "Mapeo global de proyectos", Icons.map_outlined, '/mapa_global'),
                   const SizedBox(height: 15),
                   _buildWideActionCard("Levantamientos Gis", "Fotos y evidencias técnicas", Icons.language_rounded, '/mapa_fiscalizacion'),
-                  const SizedBox(height: 30),
+                  const SizedBox(height: 15),
+                  _buildWideActionCard(
+                      "Estado de Obras",
+                      "Saldos, multas y alertas contractuales",
+                      Icons.assignment_late_outlined,
+                      '/resumen_proyectos' // Ruta registrada en tu main.dart
+                  ),
+                  const SizedBox(height: 15),
+                  _buildWideActionCard(
+                      "Historial Proyectos",
+                      "Auditoría de suspensiones, ampliaciones y multas",
+                      Icons.gavel_rounded,
+                      '/reporte_legal'
+                  ),
+
                 ],
               ),
             ),
@@ -207,6 +240,60 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // --- HEADER CON GRADIENTE Y AVATAR (FIJO) ---
+  // --- HEADER CON PERFIL DE USUARIO DINÁMICO Y LOGO/FOTO (FIJO) ---
+  Widget _buildHeader() {
+    return Container(
+      height: 160,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [azulMuestraInicio, azulMuestraFin],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(50), bottomRight: Radius.circular(50)),
+        boxShadow: [BoxShadow(color: azulInicio.withOpacity(0.3), blurRadius: 15, offset: const Offset(0, 5))],
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 25),
+          child: Row(
+            children: [
+              // ===============================================================
+              // AQUÍ ESTÁ INYECTADA LA FOTO DEL PERFIL DEL FISCALIZADOR
+              // ===============================================================
+              _buildPerfilUsuarioAvatar(),
+              // ===============================================================
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        _nombreUsuario, // Muestra el nombre real traído de Odoo
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                        "Geoproy v2 | Fiscalización",
+                        style: GoogleFonts.poppins(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.5)
+                    ),
+                  ],
+                ),
+              ),
+              if (_isSyncing) const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /*
   Widget _buildHeader() {
 
 
@@ -231,7 +318,8 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 25),
           child: Row(
             children: [
-              _buildNeonAvatar(),
+              //_buildNeonAvatar(),
+              _buildPerfilUsuarioAvatar(),
               const SizedBox(width: 20),
               Expanded(
                 child: Column(
@@ -247,6 +335,41 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+  */
+
+
+  Widget _buildPerfilUsuarioAvatar() {
+    ImageProvider? imagenPerfil;
+
+    // Si Odoo nos devuelve la cadena binaria de la imagen, la decodificamos en memoria al vuelo
+    if (_fotoBase64.isNotEmpty && _fotoBase64 != "false") {
+      try {
+        imagenPerfil = MemoryImage(base64Decode(_fotoBase64));
+      } catch (e) {
+        debugPrint("Error de decodificación Base64 en avatar: $e");
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white.withOpacity(0.6), width: 2),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 5)]
+      ),
+      child: CircleAvatar(
+        radius: 34,
+        backgroundColor: Colors.white24,
+        backgroundImage: imagenPerfil,
+        child: imagenPerfil == null
+            ? Text(
+          _nombreUsuario.isNotEmpty ? _nombreUsuario.substring(0, 1).toUpperCase() : "F",
+          style: GoogleFonts.poppins(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900),
+        )
+            : null,
       ),
     );
   }
@@ -441,6 +564,7 @@ class _HomeScreenState extends State<HomeScreen> {
               */
               const SizedBox(height: 5),
               Text(
+                  //"Ing. Fausto Lucano\nCartotips",
                   "GAD Municipal de Otavalo",
                   textAlign: TextAlign.center, // Centra las dos líneas de nombre y empresa
                   style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.bold, color: azulFondo)
@@ -479,6 +603,52 @@ class _HomeScreenState extends State<HomeScreen> {
     return Text(title, style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: Colors.blueGrey, letterSpacing: 1.5));
   }
 
+
+  // --- RECONSTRUCCIÓN DEL DIÁLOGO DE SALIDA CON DESTRUCCIÓN DE SESIÓN ---
+  void _showExitDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.logout_rounded, color: Color(0xFF1A237E)),
+            SizedBox(width: 10),
+            Text("Cerrar Sesión"),
+          ],
+        ),
+        content: const Text("¿Está seguro que desea salir del sistema Geoproy y regresar al control de acceso?"),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("NO", style: TextStyle(color: Colors.grey))
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E3A8A)),
+            onPressed: () async {
+              Navigator.pop(ctx); // Cierra el modal de confirmación
+
+              // 1. LIMPIEZA DE ESTRUCTURA LOCAL DE SESIÓN (Olvida al usuario)
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.clear(); // Borra 'isLoggedIn' y 'userData' por completo
+
+              if (!mounted) return;
+
+              // 2. REDIRECCIÓN LIMPIA HACIA EL LOGIN DESTRUYENDO LA PILA
+              Navigator.pushNamedAndRemoveUntil(
+                context,
+                '/login', // Invoca la ruta del login que registramos en tu main.dart
+                    (route) => false, // Elimina todas las pantallas previas de la RAM
+              );
+            },
+            child: const Text("SÍ", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+/*
   void _showExitDialog() {
     showDialog(
       context: context,
@@ -493,4 +663,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+  */
+
+
 }

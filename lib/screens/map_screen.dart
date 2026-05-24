@@ -217,6 +217,7 @@ class _MapHitoScreenState extends State<MapHitoScreen> {
                 const Icon(Icons.fiber_manual_record, size: 6, color: Colors.black87),
 
                 // Etiquetas de Coordenadas dinámicas
+
                 Positioned(
                     left: 75,
                     width: 200,
@@ -237,12 +238,12 @@ class _MapHitoScreenState extends State<MapHitoScreen> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             // X representa el Este (Easting) en metros
-                            _coordLabel("X: ${utm.easting.toStringAsFixed(2)} m"),
+                            //_coordLabel("X: ${utm.easting.toStringAsFixed(2)} m"),
                             // Y representa el Norte (Northing) en metros
-                            _coordLabel("Y: ${utm.northing.toStringAsFixed(2)} m"),
+                            //_coordLabel("Y: ${utm.northing.toStringAsFixed(2)} m"),
                             // Información de Zona (Ej: 17N)
                             Text(
-                              "ZONA: ${utm.zone}$hLabel",
+                              ": ${utm.zone}$hLabel",
                               style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w900,
@@ -344,7 +345,7 @@ class _MapHitoScreenState extends State<MapHitoScreen> {
                         _btnModo('poligono', Icons.pentagon_outlined),
                         const VerticalDivider(),
                         IconButton(icon: Icon(Icons.camera_alt, color: _pathFoto != null ? Colors.green : Colors.blueGrey), onPressed: _tomarFoto),
-                        IconButton(icon: Icon(_isRecording ? Icons.stop_circle : Icons.mic, color: _isRecording ? Colors.red : (_pathAudio != null ? Colors.green : Colors.blueGrey)), onPressed: _gestionarAudio),
+                        //IconButton(icon: Icon(_isRecording ? Icons.stop_circle : Icons.mic, color: _isRecording ? Colors.red : (_pathAudio != null ? Colors.green : Colors.blueGrey)), onPressed: _gestionarAudio),
                         IconButton(icon: const Icon(Icons.delete_sweep, color: Colors.redAccent), onPressed: () {
                           setState(() { _puntosActuales.clear(); _actualizarCapasVisuales(); });
                         }),

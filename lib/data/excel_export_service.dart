@@ -1,145 +1,176 @@
 import 'dart:io';
 import 'package:excel/excel.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:share_plus/share_plus.dart'; // Módulo de compartición nativa
 import 'database_helper.dart';
-import 'package:intl/intl.dart';
 
 class ExcelExportService {
-  static Future<void> exportarTodoElPortafolio() async {
+
+  /// Función maestra que genera el reporte en Excel y abre la ventana para compartir por WhatsApp o Correo
+  static Future<bool> exportarTodoElPortafolio(int proyectoId) async {
     try {
       final db = DatabaseHelper.instance;
-      var excel = Excel.createExcel();
 
-      // Nombre de la hoja técnica
-      String sheetName = "Reporte_obras";
-      excel.rename("Sheet1", sheetName);
+      // 1. OBTENER INFORMACIÓN DE TODAS LAS SUBTABLAS ASOCIADAS
+      final List<Map<String, dynamic>> resProy = await (await db.database).query('proyectos', where: 'id = ?', whereArgs: [proyectoId]);
+      if (resProy.isEmpty) return false;
+      final proy = resProy.first;
+
+      final List<Map<String, dynamic>> suspensiones = await db.obtenerSuspensionesProyecto(proyectoId);
+      final List<Map<String, dynamic>> ampliaciones = await db.obtenerAmpliacionesProyecto(proyectoId);
+      final List<Map<String, dynamic>> grupos = await db.obtenerGruposPorProyecto(proyectoId);
+
+      // 2. INICIALIZAR EL LIBRO BINARIO DE EXCEL
+      var excel = Excel.createExcel();
+      String sheetName = "Fiscalización Obras";
+      excel.rename(excel.getDefaultSheet()!, sheetName);
       Sheet sheet = excel[sheetName];
 
-      // 1. DEFINICIÓN DE ESTILOS SEGUROS (Sin valores Null)
-      var headerStyle = CellStyle(
-        backgroundColorHex: ExcelColor.fromHexString("#1E293B"),
-        fontColorHex: ExcelColor.fromHexString("#FFFFFF"),
+      // SOLUCIÓN DEFINITIVA: Estilos basados puramente en fuentes universales estables (Sin inyección de cellColor)
+      CellStyle headerStyle = CellStyle(
         bold: true,
-        horizontalAlign: HorizontalAlign.Center,
-        verticalAlign: VerticalAlign.Center,
+        fontFamily: getFontFamily(FontFamily.Arial),
       );
 
-      var groupStyle = CellStyle(
-        backgroundColorHex: ExcelColor.fromHexString("#F1F5F9"),
-        fontColorHex: ExcelColor.fromHexString("#1E293B"),
+      CellStyle subHeaderStyle = CellStyle(
         bold: true,
+        fontFamily: getFontFamily(FontFamily.Arial),
       );
 
-      // 2. ENCABEZADOS
-      List<String> headers = [
-        "PROYECTO / CAPÍTULO / RUBRO",
-        "RUBRO N°",
-        "UNIDAD",
-        "CANTIDAD",
-        "P. UNITARIO",
-        "TOTAL",
-        "AVANCE %",
-        "ESTADO",
-        "CUMPLIDO",
-        "EVIDENCIA GIS"
-      ];
+      // 3. AGREGAR CABECERA PRINCIPAL DEL PROYECTO
+      sheet.appendRow([TextCellValue("REPORTE CONSOLIDADO DE FISCALIZACIÓN MUNICIPAL - GAD OTAVALO")]);
+      sheet.appendRow([]);
 
-      // Insertar encabezados con estilo manual para evitar errores de puntero
-      for (var i = 0; i < headers.length; i++) {
-        var cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0));
-        cell.value = TextCellValue(headers[i]);
-        cell.cellStyle = headerStyle;
-      }
+      sheet.appendRow([TextCellValue("INFORMACIÓN GENERAL GENERAL")]);
+      sheet.appendRow([TextCellValue("Código Contrato:"), TextCellValue("${proy['codigo_contrato'] ?? 'S/N'}")]);
+      sheet.appendRow([TextCellValue("Proyecto / Obra:"), TextCellValue("${proy['nombre'].toString().toUpperCase()}")]);
+      sheet.appendRow([TextCellValue("Contratista:"), TextCellValue("${proy['contratista'] ?? 'S/N'}")]);
+      sheet.appendRow([TextCellValue("Fiscalizador:"), TextCellValue("${proy['fiscalizador'] ?? 'S/N'}")]);
+      sheet.appendRow([TextCellValue("Parroquia / Barrio:"), TextCellValue("${proy['parroquia']} - ${proy['barrio'] ?? ''}")]);
+      sheet.appendRow([TextCellValue("Monto Contractual Total:"), DoubleCellValue((proy['monto_total'] as num).toDouble())]);
+      sheet.appendRow([TextCellValue("Presupuesto Devengado:"), DoubleCellValue((proy['presupuesto_devengado'] as num).toDouble())]);
+      sheet.appendRow([TextCellValue("Saldo por Ejecutar:"), DoubleCellValue((proy['saldo'] as num).toDouble())]);
+      sheet.appendRow([TextCellValue("Porcentaje Avance Real:"), TextCellValue("${proy['porcentaje_avance']}%")]);
 
-      // 3. EXTRACCIÓN DE DATOS JERÁRQUICOS
-      final proyectos = await db.obtenerProyectos();
-      int currentRow = 1;
+      // Control Cronológico Dinámico (Puntos 5 y 6)
+      sheet.appendRow([TextCellValue("Fecha de Inicio:"), TextCellValue("${proy['fecha_inicio'] ?? ''}")]);
+      sheet.appendRow([TextCellValue("Plazo Original (Días):"), IntCellValue(proy['plazo'] as int)]);
+      sheet.appendRow([TextCellValue("Plazo Dinámico Actualizado:"), IntCellValue(proy['plazo_dinamico'] ?? proy['plazo'] as int)]);
+      sheet.appendRow([TextCellValue("Fecha Estimada Culminación:"), TextCellValue("${proy['fecha_culminacion'] ?? ''}")]);
+      sheet.appendRow([TextCellValue("Enlace Web SERCOP:"), TextCellValue("${proy['url_sercop'] ?? 'S/N'}")]);
+      sheet.appendRow([]);
+      // 4. AGREGAR REGISTROS DE SUSPENSIONES (Punto 7)
+      sheet.appendRow([TextCellValue("HISTORIAL DE SUSPENSIONES DE OBRA")]);
+      sheet.appendRow([
+        TextCellValue("Motivo"),
+        TextCellValue("Fecha Suspensión"),
+        TextCellValue("Fecha Reactivación"),
+        TextCellValue("Días Totales"),
+        TextCellValue("Estado Actual")
+      ]);
+      sheet.row(sheet.maxRows - 1).forEach((cell) => cell?.cellStyle = subHeaderStyle);
 
-      for (var proy in proyectos) {
-        // --- FILA NIVEL 1: PROYECTO ---
-        sheet.appendRow([
-          TextCellValue("PROYECTO: ${proy['nombre'] ?? 'S/N'}"),
-          TextCellValue("-"),
-          TextCellValue("-"),
-          TextCellValue("-"),
-          TextCellValue("-"),
-          DoubleCellValue((proy['monto_total'] as num?)?.toDouble() ?? 0.0),
-          TextCellValue("${proy['porcentaje_avance']?.toInt() ?? 0}%"),
-          TextCellValue(proy['estado_proyecto'] ?? 'Idea'),
-          TextCellValue("-"),
-          TextCellValue("ADMIN: ${proy['administrador_contrato'] ?? 'No asignado'}"),
-        ]);
-        currentRow++;
-
-        // --- FILA NIVEL 2: GRUPOS/CAPÍTULOS ---
-        final grupos = await db.obtenerGruposPorProyecto(proy['id']);
-        for (var grupo in grupos) {
+      if (suspensiones.isEmpty) {
+        sheet.appendRow([TextCellValue("No se registran suspensiones en esta obra.")]);
+      } else {
+        for (var s in suspensiones) {
           sheet.appendRow([
-            TextCellValue("   [CAP] ${grupo['nombre'] ?? 'Sin nombre'}"),
-            TextCellValue(""), TextCellValue(""), TextCellValue(""),
-            TextCellValue(""), TextCellValue(""), TextCellValue(""),
-            TextCellValue(""), TextCellValue(""), TextCellValue(""),
+            TextCellValue(s['motivo_suspension']),
+            TextCellValue(s['fecha_suspension']),
+            TextCellValue(s['fecha_reactivacion'] ?? 'ACTIVA'),
+            IntCellValue(s['total_dias_suspendido'] as int),
+            TextCellValue(s['estado'])
           ]);
+        }
+      }
+      sheet.appendRow([]);
 
-          // Aplicar estilo de grupo a la fila recién creada
-          sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: currentRow)).cellStyle = groupStyle;
-          currentRow++;
+      // 5. AGREGAR REGISTROS DE AMPLIACIONES DE PLAZO (Punto 8)
+      sheet.appendRow([TextCellValue("HISTORIAL DE AMPLIACIONES DE PLAZO CONTRATUAL")]);
+      sheet.appendRow([
+        TextCellValue("Motivo Ampliación"),
+        TextCellValue("Fecha Aprobación"),
+        TextCellValue("Días Otorgados"),
+        TextCellValue("Nueva Fecha Límite")
+      ]);
+      sheet.row(sheet.maxRows - 1).forEach((cell) => cell?.cellStyle = subHeaderStyle);
 
-          // --- FILA NIVEL 3: RUBROS ---
-          final hitos = await db.obtenerHitosPorGrupo(grupo['id']);
+      if (ampliaciones.isEmpty) {
+        sheet.appendRow([TextCellValue("No se registran ampliaciones de tiempo en esta obra.")]);
+      } else {
+        for (var a in ampliaciones) {
+          sheet.appendRow([
+            TextCellValue(a['motivo_ampliacion']),
+            TextCellValue(a['fecha_ampliacion']),
+            IntCellValue(a['nro_dias_ampliacion'] as int),
+            TextCellValue(a['fecha_final'] ?? '')
+          ]);
+        }
+      }
+      sheet.appendRow([]);
+
+      // 6. CRONOGRAMA DESGLOSADO DE RUBROS POR CAPÍTULO
+      sheet.appendRow([TextCellValue("DETALLE CRONOLÓGICO FINANCIERO DE RUBROS TÉCNICOS")]);
+
+      for (var g in grupos) {
+        sheet.appendRow([TextCellValue("CAPÍTULO: ${g['nombre'].toString().toUpperCase()}")]);
+        sheet.row(sheet.maxRows - 1).forEach((cell) => cell?.cellStyle = headerStyle);
+
+        sheet.appendRow([
+          TextCellValue("Código Rubro"),
+          TextCellValue("Descripción Actividad"),
+          TextCellValue("Unidad"),
+          TextCellValue("Cantidad Planificada"),
+          TextCellValue("Precio Unitario"),
+          TextCellValue("Monto Total \$"),
+          TextCellValue("Estado Fiscal")
+        ]);
+        sheet.row(sheet.maxRows - 1).forEach((cell) => cell?.cellStyle = subHeaderStyle);
+
+        final List<Map<String, dynamic>> hitos = await db.obtenerHitosPorGrupo(g['id']);
+
+        if (hitos.isEmpty) {
+          sheet.appendRow([TextCellValue("Sin rubros asignados a este capítulo.")]);
+        } else {
           for (var h in hitos) {
             sheet.appendRow([
-              TextCellValue("      ${h['descripcion'] ?? ''}"),
-              TextCellValue(h['rubro'] ?? ""),
-              TextCellValue(h['unidad'] ?? ""),
-              DoubleCellValue((h['cantidad'] as num?)?.toDouble() ?? 0.0),
-              DoubleCellValue((h['precio_unitario'] as num?)?.toDouble() ?? 0.0),
-              DoubleCellValue((h['total'] as num?)?.toDouble() ?? 0.0),
-              TextCellValue(""),
-              TextCellValue(h['estado'] ?? ""),
-              TextCellValue(h['cumplido'] == 1 ? "SI" : "NO"),
-              TextCellValue(h['fotografia'] != null ? "CON FOTO" : "SIN FOTO"),
+              TextCellValue(h['rubro'] ?? ''),
+              TextCellValue(h['descripcion'] ?? ''),
+              TextCellValue(h['unidad'] ?? ''),
+              DoubleCellValue((h['cantidad'] as num).toDouble()),
+              DoubleCellValue((h['precio_unitario'] as num).toDouble()),
+              DoubleCellValue((h['total'] as num).toDouble()),
+              TextCellValue(h['cumplido'] == 1 ? 'EJECUTADO' : 'PENDIENTE')
             ]);
-            currentRow++;
-
-            // --- FILA NIVEL 4: GEOGRAFÍAS GIS ---
-            final geos = await db.obtenerGISPorHito(h['id']);
-            for (var g in geos) {
-              sheet.appendRow([
-                TextCellValue("         > GIS: ${g['tipo_geo']?.toUpperCase() ?? ''} - ${g['descripcion'] ?? ''}"),
-                TextCellValue(""), TextCellValue(""), TextCellValue(""),
-                TextCellValue(""), TextCellValue(""), TextCellValue(""),
-                TextCellValue(""), TextCellValue(""),
-                TextCellValue("COORDS: ${g['coordenadas'] ?? ''}"),
-              ]);
-              currentRow++;
-            }
           }
         }
-        // Espaciador entre proyectos
-        sheet.appendRow([TextCellValue("")]);
-        currentRow++;
+        sheet.appendRow([]);
       }
 
-      // 4. GUARDADO Y DISPARO DE COMPARTIR
-      var fileBytes = excel.save();
-      final directory = await getApplicationDocumentsDirectory();
-      String timestamp = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
-      String fileName = "Reporte_Obras_$timestamp.xlsx";
-      File file = File('${directory.path}/$fileName');
+      // 7. GUARDAR TEMPORALMENTE Y ACTIVAR COMPARTICIÓN REQUERIDA
+      final Directory directorioTemporal = await getTemporaryDirectory();
+      final String nombreLimpio = proy['nombre'].toString().replaceAll(RegExp(r'[^\w\s]+'), '_').replaceAll(' ', '_');
+      final String nombreArchivo = "Reporte_Fiscalizacion_$nombreLimpio.xlsx";
+      final String rutaCompleta = "${directorioTemporal.path}/$nombreArchivo";
 
-      await file.writeAsBytes(fileBytes!, flush: true);
+      final List<int>? bytesExcel = excel.encode();
+      if (bytesExcel != null) {
+        final File archivoFisico = File(rutaCompleta);
+        await archivoFisico.writeAsBytes(bytesExcel, flush: true);
 
-      // Abrir menú nativo (WhatsApp, Correo, etc.)
-      await Share.shareXFiles(
-          [XFile(file.path)],
-          text: 'Envío de Reporte Jerárquico Geoproy v14\nFecha: ${DateTime.now()}'
-      );
+        // DISPARADOR NATIVO SHARE: Abre WhatsApp, Correo, Telegram, etc.
+        await Share.shareXFiles(
+          [XFile(rutaCompleta)],
+          text: "Adjunto el Reporte de Fiscalización de la obra: ${proy['nombre'].toString().toUpperCase()}.\nCódigo de Contrato: ${proy['codigo_contrato'] ?? 'S/N'}.",
+          subject: "Reporte de Fiscalización - GAD Otavalo",
+        );
+        return true;
+      }
 
+      return false;
     } catch (e) {
-      print("ERROR CRÍTICO EN EXPORTACIÓN: $e");
-      rethrow; // Lanza el error para que el SnackBar del UI lo capture
+      print("❌ Fallo crítico en el motor de exportación/compartición Excel: $e");
+      return false;
     }
   }
 }

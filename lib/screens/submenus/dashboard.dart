@@ -90,23 +90,86 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
-  // --- LÓGICA DE EXPORTACIÓN ASEGURADA ---
+  // --- LÓGICA DE EXPORTACIÓN ADAPTADA CON SELECCIÓN DE PROYECTO ---
   Future<void> _handleExport(bool isWhatsapp) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(isWhatsapp ? "📲 Preparando para WhatsApp..." : "📂 Generando archivo Excel..."),
-        backgroundColor: const Color(0xFF1E293B),
-        behavior: SnackBarBehavior.floating,
+    // 1. Obtener la lista de todos los proyectos de la base de datos para el selector
+    final db = await DatabaseHelper.instance.database;
+    final List<Map<String, dynamic>> todosLosProyectos = await db.query('proyectos', orderBy: 'nombre ASC');
+
+    if (todosLosProyectos.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("⚠️ No existen proyectos en el sistema para exportar."),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
+
+    int? proyectoSeleccionadoId;
+
+    // 2. Desplegar el diálogo interactivo para elegir la obra específica
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text("Seleccione el Proyecto a Exportar:", style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 300,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: todosLosProyectos.length,
+            itemBuilder: (c, i) => ListTile(
+              leading: const Icon(Icons.analytics_rounded, color: Color(0xFF1E293B)),
+              title: Text(todosLosProyectos[i]['nombre'].toString().toUpperCase(), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              subtitle: Text("Contrato: ${todosLosProyectos[i]['codigo_contrato'] ?? 'S/N'}", style: const TextStyle(fontSize: 10)),
+              onTap: () {
+                proyectoSeleccionadoId = todosLosProyectos[i]['id'];
+                Navigator.pop(ctx); // Cierra el modal capturando el ID
+              },
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("CANCELAR", style: TextStyle(color: Colors.grey))
+          ),
+        ],
       ),
     );
 
+    // 3. Escape de nulidad y promoción de tipo segura para Dart
+    if (proyectoSeleccionadoId == null) return;
+    final int idSeleccionado = proyectoSeleccionadoId!;
+
+    // 4. Mostrar SnackBar de carga nativa contextualizada
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isWhatsapp ? "📲 Preparando reporte para WhatsApp..." : "📂 Generando archivo Excel consolidado..."),
+          backgroundColor: const Color(0xFF1E293B),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+
+    // 5. Invocar el motor de exportación pasando el ID de la obra seleccionada
     try {
-      // Se utiliza await para asegurar que el proceso termine antes de intentar compartir
-      await ExcelExportService.exportarTodoElPortafolio();
+      await ExcelExportService.exportarTodoElPortafolio(idSeleccionado);
     } catch (e) {
-      _msg("Error en exportación: $e");
+      // Reemplaza _msg por el SnackBar nativo si '_msg' no está definido en este componente
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Error en exportación: $e"), behavior: SnackBarBehavior.floating)
+        );
+      }
     }
   }
+
 
   @override
   Widget build(BuildContext context) {
