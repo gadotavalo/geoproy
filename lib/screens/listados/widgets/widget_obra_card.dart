@@ -31,10 +31,104 @@ class WidgetObraCard extends StatelessWidget {
       child: ExpansionTile(
         key: PageStorageKey('proy_$proyectoId'),
         backgroundColor: esSubproyecto ? const Color(0xFFF8FAFC) : Colors.white,
+
         // =====================================================================
         // MODIFICACIÓN COMPLETA: INSIGNIA INTELIGENTE CON INTERACTIVIDAD MULTI-ESTADO
         // =====================================================================
-        title: Row(
+
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, // Alinea  a la izquierda
+          //crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,                // Ocupa solo el espacio necesario
+          children: [
+            SizedBox(
+              width: double.infinity,
+              child: Text(
+                //proyecto['nombre'].toString().toUpperCase(),
+                proyecto['nombre'].toString(),
+                textAlign: TextAlign.justify, // ◄ JUSTIFICA EL TEXTO (Izquierda y Derecha)
+                style: GoogleFonts.poppins(
+                  fontWeight: FontWeight.w800,
+                  fontSize: esSubproyecto ? 11 : 12,
+                  color: const Color(0xFF1E293B),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8), // Espacio vertical entre el texto y la insignia
+
+            // --- CONSOLA DE INSIGNIA INTERACTIVA (BADGE MULTI-ESTADO GADMO) ---
+            (() {
+              final String estadoActual = proyecto['estado_proyecto'] ?? 'EN EJECUCION';
+              final bool estaSuspendido = estadoActual == 'SUSPENDIDO';
+              final bool estaFinalizado = estadoActual == 'FINALIZADO';
+
+              // 1. Asignación de Textos del Semáforo de Control
+              String textoMostrar = tieneHijos
+                  ? "PROYECTO PADRE"
+                  : (esSubproyecto ? "SUBOBRA" : "INDEPENDIENTE");
+
+              if (estaSuspendido) {
+                textoMostrar = "SUSPENDIDO";
+              } else if (estaFinalizado) {
+                textoMostrar = "FINALIZADO";
+              }
+
+              // 2. Asignación Cromática de Estados Contractuales
+              Color colorBadge;
+              if (estaSuspendido) {
+                colorBadge = const Color(0xFFEF4444); // Rojo detención
+              } else if (estaFinalizado) {
+                colorBadge = const Color(0xFF1E293B); // Azul Marino / Pizarra Profundo Cierre
+              } else if (tieneHijos) {
+                colorBadge = const Color(0xFF0284C7); // Azul matrices
+              } else if (esSubproyecto) {
+                colorBadge = const Color(0xFF06B6D4); // Cian subobras
+              } else {
+                colorBadge = const Color(0xFF64748B); // Gris independientes
+              }
+
+              return GestureDetector(
+                onTap: estaSuspendido
+                    ? () => _mostrarDialogoAlzadoRapido(proyecto, context)
+                    : (estaFinalizado || tieneHijos ? null : () => _confirmarFinalizacionManualObra(proyecto, context)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: colorBadge,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: (estaSuspendido || estaFinalizado) ? [
+                      BoxShadow(color: colorBadge.withOpacity(0.3), blurRadius: 6, offset: const Offset(0, 2))
+                    ] : null,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min, // La insignia mantiene su diseño interno horizontal
+                    children: [
+                      if (estaSuspendido) ...[
+                        const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 10),
+                        const SizedBox(width: 3),
+                      ] else if (estaFinalizado) ...[
+                        const Icon(Icons.verified_rounded, color: Colors.white, size: 10),
+                        const SizedBox(width: 3),
+                      ],
+                      Text(
+                        textoMostrar,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 8,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            })(),
+          ],
+        ),
+
+
+        /*title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Expanded(
@@ -121,6 +215,7 @@ class WidgetObraCard extends StatelessWidget {
             })(),
           ],
         ),
+        */
 
         /*
         title: Row(
@@ -338,7 +433,7 @@ class WidgetObraCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 6),
                 child: Text(
-                  "SUBOBRAS / SUBPROYECTOS ASOCIADOS:",
+                  "PROYECTOS ASOCIADOS:",
                   style: GoogleFonts.poppins(fontSize: 8, fontWeight: FontWeight.w900, color: const Color(0xFF0369A1), letterSpacing: 0.5),
                 ),
               ),

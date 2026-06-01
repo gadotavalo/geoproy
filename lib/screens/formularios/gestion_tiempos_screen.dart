@@ -74,7 +74,7 @@ class _GestionTiemposScreenState extends State<GestionTiemposScreen> {
       child: Scaffold(
         backgroundColor: const Color(0xFFF8FAFC),
         appBar: AppBar(
-          title: Text("Control y Fiscalización Financiera", style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w800)),
+          title: Text("Control de la Obra", style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w800)),
           bottom: const TabBar(
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white70,
@@ -449,7 +449,7 @@ class _GestionTiemposScreenState extends State<GestionTiemposScreen> {
       child: ListView(
         padding: const EdgeInsets.all(24),
         children: [
-          _sectionHeader("REGISTRAR MULTA / PENALIZACIÓN CONTRATISTA"),
+          _sectionHeader("REGISTRAR MULTA"),
           _input(_motivoMultaCtrl, "Concepto / Incumplimiento Contractual", Icons.gavel_rounded, required: true, maxLines: 2),
           _input(_valorMultaCtrl, "Valor Económico de la Sanción (\$)", Icons.monetization_on_outlined, isNum: true, required: true),
           const SizedBox(height: 15),
@@ -461,7 +461,7 @@ class _GestionTiemposScreenState extends State<GestionTiemposScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
             ),
             icon: const Icon(Icons.save, color: Colors.white),
-            label: const Text("GUARDAR MULTA APLICADA", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            label: const Text("GUARDAR MULTA", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             onPressed: () async {
               if (_formKeyMulta.currentState!.validate()) {
                 final db = await DatabaseHelper.instance.database;

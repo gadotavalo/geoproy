@@ -354,7 +354,7 @@ class _FormularioObraState extends State<FormularioObra> {
 
   List<Widget> _buildProyectoUI() {
     return [
-    _sectionHeader("Geolocalización Maestra"),
+    _sectionHeader("Geolocalización del Proyecto"),
     Container(
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(15), border: Border.all(color: Colors.grey.shade200)),
@@ -417,8 +417,8 @@ class _FormularioObraState extends State<FormularioObra> {
 
       _sectionHeader("Ubicación Territorial"),
       Row(children: [
-        Expanded(child: _input(_cantonCtrl, "Cantón", Icons.map, required: true, habilitado: false)),
-        const SizedBox(width: 10),
+        //Expanded(child: _input(_cantonCtrl, "Cantón", Icons.map, required: true, habilitado: false)),
+        //const SizedBox(width: 10),
         Expanded(
           child: _dropdown(_parroquiasOtavalo, _parroquiaCtrl.text.isEmpty ? _parroquiasOtavalo.first : _parroquiaCtrl.text, "Parroquia", (v) {
             setState(() => _parroquiaCtrl.text = v!);

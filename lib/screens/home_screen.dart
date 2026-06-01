@@ -279,7 +279,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                        "Geoproy v2 | Fiscalización",
+                        "Geoproy v2 | 2026",
                         style: GoogleFonts.poppins(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.5)
                     ),
                   ],

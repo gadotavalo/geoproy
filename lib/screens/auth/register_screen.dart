@@ -125,8 +125,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+
+    final Color azulMuestraInicio = const Color(0xFF1A237E); // Azul Marino Profundo
+
     return Scaffold(
-      backgroundColor: Colors.black,
+      //backgroundColor: Colors.black,
+      backgroundColor: azulMuestraInicio,
       appBar: AppBar(
         title: const Text("Crear Cuenta", style: TextStyle(color: Colors.blueAccent)),
         backgroundColor: Colors.transparent,

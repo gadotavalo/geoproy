@@ -33,8 +33,115 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   }
 
   /// Carga progresiva del inventario de obras aplicando consolidación financiera de subobras en caliente
+  Future<void> _cargarPortafolio({bool reset = false, bool esRefrescoSilencioso = false}) async {
+    if (_isLoadingPages) return;
 
-  /// Carga progresiva del portafolio aplicando consolidación financiera de subobras e inclusión de hijos en la búsqueda
+    // CORRECCIÓN RADICAL: Si es un refresco por Checkbox, NO borramos la lista de la RAM
+    if (reset && !esRefrescoSilencioso) {
+      setState(() {
+        _paginaActual = 0;
+        _proyectos = [];
+        _tieneMasDatos = true;
+      });
+    }
+
+    setState(() => _isLoadingPages = true);
+    final dbHelper = DatabaseHelper.instance;
+    final db = await dbHelper.database;
+
+    // =========================================================================
+    // MODIFICACIÓN DE BÚSQUEDA INTELIGENTE EN CALIENTE (PADRES E HIJOS)
+    // =========================================================================
+    String whereClause = _filtroBusqueda.isEmpty ? "proyecto_padre_id IS NULL" : "nombre LIKE ?";
+    List<dynamic> whereArgs = _filtroBusqueda.isEmpty ? [] : ['%$_filtroBusqueda%'];
+
+    // CALCULO DE LÍMITES DINÁMICOS: Si es silencioso, lee todo el lote actual desde el inicio
+    int limiteConsulta = esRefrescoSilencioso
+        ? (_paginaActual * _limitePorPagina)
+        : _limitePorPagina;
+
+    int offsetConsulta = esRefrescoSilencioso ? 0 : (_paginaActual * _limitePorPagina);
+
+    final List<Map<String, dynamic>> resRaw = await db.query(
+      'proyectos',
+      where: whereClause,
+      whereArgs: whereArgs,
+      orderBy: 'alerta_atraso DESC, id DESC',
+      limit: limiteConsulta,
+      offset: offsetConsulta,
+    );
+
+    List<Map<String, dynamic>> proyectosConTotales = [];
+
+    // Tu algoritmo de consolidación financiera de subobras en tiempo real intacto
+    for (var proy in resRaw) {
+      int padreId = proy['id'] as int;
+
+      final List<Map<String, dynamic>> subproyectos = await db.query(
+        'proyectos',
+        where: 'proyecto_padre_id = ?',
+        whereArgs: [padreId],
+      );
+
+      if (subproyectos.isEmpty) {
+        proyectosConTotales.add({
+          ...proy,
+          'tiene_hijos': false,
+        });
+      } else {
+        double sumaMontoTotal = (proy['monto_total'] ?? 0).toDouble();
+        double sumaDevengado = (proy['presupuesto_devengado'] ?? 0).toDouble();
+        double sumaSaldo = (proy['saldo'] ?? 0).toDouble();
+        int acumuladorPlazoTotal = proy['plazo_dinamico'] ?? proy['plazo'] ?? 0;
+        int maxAlertaAtraso = proy['alerta_atraso'] ?? 0;
+
+        for (var sub in subproyectos) {
+          sumaMontoTotal += (sub['monto_total'] ?? 0).toDouble();
+          sumaDevengado += (sub['presupuesto_devengado'] ?? 0).toDouble();
+          sumaSaldo += (sub['saldo'] ?? 0).toDouble();
+          acumuladorPlazoTotal += (sub['plazo_dinamico'] ?? sub['plazo'] ?? 0) as int;
+
+          if (sub['alerta_atraso'] == 1) {
+            maxAlertaAtraso = 1;
+          }
+        }
+
+        double nuevoAvanceCalculado = sumaMontoTotal > 0 ? (sumaDevengado / sumaMontoTotal * 100) : 0.0;
+
+        proyectosConTotales.add({
+          ...proy,
+          'monto_total': sumaMontoTotal,
+          'presupuesto_devengado': sumaDevengado,
+          'saldo': sumaSaldo,
+          'plazo_dinamico': acumuladorPlazoTotal,
+          'porcentaje_avance': nuevoAvanceCalculado,
+          'alerta_atraso': maxAlertaAtraso,
+          'tiene_hijos': true,
+        });
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        if (esRefrescoSilencioso) {
+          // INTERCAMBIO EN CALIENTE: Sustituye los datos en la RAM manteniendo vivos los acordeones
+          _proyectos = proyectosConTotales;
+        } else {
+          if (resRaw.length < _limitePorPagina) {
+            _tieneMasDatos = false;
+          }
+          _proyectos.addAll(proyectosConTotales);
+          _paginaActual++;
+        }
+        _isLoadingPages = false;
+      });
+    }
+  }
+
+
+
+
+  /*
   Future<void> _cargarPortafolio({bool reset = false}) async {
     if (_isLoadingPages) return;
     if (reset) {
@@ -142,6 +249,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       });
     }
   }
+  */
 
   /*
   Future<void> _cargarPortafolio({bool reset = false}) async {
@@ -323,7 +431,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       appBar: AppBar(
-        leading: const Icon(Icons.inventory_2_rounded, color: Colors.white),
+        //leading: const Icon(Icons.inventory_2_rounded, color: Colors.white),
+        leading: IconButton(
+          icon: const Icon(Icons.inventory_2_rounded, color: Colors.white),
+          onPressed: () => Navigator.pushReplacementNamed(context, '/'),
+        ),
         title: Text("Portafolio de Obras",
             style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 1.1)),
         automaticallyImplyLeading: false,
@@ -377,7 +489,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                   // INYECCIÓN PREMIUM DE LA FICHA MODULAR RECURSIVA TOTALIZADA
                   return WidgetObraCard(
                     proyecto: _proyectos[index],
-                    onRefreshRequired: () => _cargarPortafolio(reset: true),
+                    //onRefreshRequired: () => _cargarPortafolio(reset: true),
+                    onRefreshRequired: () => _cargarPortafolio(esRefrescoSilencioso: true),
+
                   );
                 },
               ),
